@@ -2,6 +2,7 @@
 
 This file defines the default working protocol for Claude agents in this repository.
 Scope: entire repository.
+Last reviewed: 2026-02-27.
 
 ## 1) Project Snapshot (Read First)
 
@@ -18,13 +19,18 @@ Core architecture is trait-driven and modular. Most extension work should be don
 
 Key extension points:
 
-- `src/providers/traits.rs` (`Provider`)
-- `src/channels/traits.rs` (`Channel`)
-- `src/tools/traits.rs` (`Tool`)
-- `src/memory/traits.rs` (`Memory`)
-- `src/observability/traits.rs` (`Observer`)
-- `src/runtime/traits.rs` (`RuntimeAdapter`)
-- `src/peripherals/traits.rs` (`Peripheral`) — hardware boards (STM32, RPi GPIO)
+- `src/providers/traits.rs` (`Provider`) — LLM model backends (12+ implementations)
+- `src/channels/traits.rs` (`Channel`) — communication platforms (20+ implementations)
+- `src/tools/traits.rs` (`Tool`) — agent capabilities (40+ tools)
+- `src/memory/traits.rs` (`Memory`) — persistence backends (SQLite, Markdown, PostgreSQL)
+- `src/observability/traits.rs` (`Observer`) — telemetry and metrics
+- `src/runtime/traits.rs` (`RuntimeAdapter`) — execution environments (native, Docker, WASM)
+- `src/peripherals/traits.rs` (`Peripheral`) — hardware boards (STM32, RPi GPIO, Arduino)
+- `src/hooks/traits.rs` (`Hook`) — extensible event hook system
+
+Current provider implementations: `anthropic`, `openai`, `bedrock`, `gemini`, `glm`, `ollama`, `openrouter`, `telnyx`, `codex`, `compatible` (generic OpenAI-compatible), `router`, `reliable` (resilient wrapper).
+
+Current channel implementations: `telegram`, `discord`, `slack`, `whatsapp`, `matrix`, `lark`, `signal`, `email`, `irc`, `mattermost`, `nostr`, `qq`, `nextcloud`, `mqtt`, `wati`, `linkedin`, `dingtalk`, `clawdtalk`, `cli`, and more.
 
 ## 2) Deep Architecture Observations (Why This Protocol Exists)
 
@@ -130,24 +136,109 @@ Required:
 - For risky changes, define rollback path before merge.
 - Avoid mixed mega-patches that block safe rollback.
 
-## 4) Repository Map (High-Level)
+## 4) Repository Map
 
-- `src/main.rs` — CLI entrypoint and command routing
-- `src/lib.rs` — module exports and shared command enums
-- `src/config/` — schema + config loading/merging
-- `src/agent/` — orchestration loop
-- `src/gateway/` — webhook/gateway server
-- `src/security/` — policy, pairing, secret store
-- `src/memory/` — markdown/sqlite memory backends + embeddings/vector merge
-- `src/providers/` — model providers and resilient wrapper
-- `src/channels/` — Telegram/Discord/Slack/etc channels
-- `src/tools/` — tool execution surface (shell, file, memory, browser)
-- `src/peripherals/` — hardware peripherals (STM32, RPi GPIO); see `docs/hardware-peripherals-design.md`
-- `src/runtime/` — runtime adapters (currently native)
-- `docs/` — task-oriented documentation system (hubs, unified TOC, references, operations, security proposals, multilingual guides)
-- `.github/` — CI, templates, automation workflows
+### 4.0 Top-Level Directories
 
-## 4.1 Documentation System Contract (Required)
+| Path | Purpose |
+|------|---------|
+| `src/` | Main Rust source (31 modules) |
+| `crates/` | Workspace crates (`robot-kit` automation library) |
+| `docs/` | Task-oriented documentation (6 locales, 50+ files) |
+| `tests/` | Integration tests (18+ test files) |
+| `examples/` | Extension examples (`custom_channel.rs`, `custom_memory.rs`, `custom_provider.rs`, `custom_tool.rs`) |
+| `benches/` | Criterion benchmarks (`agent_benchmarks.rs`) |
+| `fuzz/` | Fuzzing harnesses for security-critical paths |
+| `firmware/` | Hardware firmware (`zeroclaw-nucleo/` STM32, `zeroclaw-uno-q-bridge/` Arduino) |
+| `python/` | Python bindings/integration |
+| `web/` | TypeScript/Vite frontend (embedded into binary via `rust-embed`) |
+| `dev/` | Local dev tooling (`ci.sh` Docker runner, `config.template.toml`, `docker-compose.yml`) |
+| `scripts/` | Build, release, and test automation (`bootstrap.sh`, `install.sh`, `release/`) |
+| `.github/` | CI workflows (20 files), PR templates, CODEOWNERS, issue templates |
+| `.githooks/` | Git hooks for development |
+
+### 4.1 Source Modules (`src/`)
+
+**Core entrypoints:**
+
+- `src/main.rs` — CLI entrypoint (clap), all subcommand routing (81KB)
+- `src/lib.rs` — module exports and shared command enums (`ServiceCommands`, `ChannelCommands`, `SkillCommands`, `MigrateCommands`, `CronCommands`, `MemoryCommands`, `IntegrationCommands`, `HardwareCommands`, `PeripheralCommands`)
+- `src/util.rs` — shared utilities and helpers
+- `src/identity.rs` — identity and pairing utilities
+- `src/migration.rs` — data migration helpers (OpenClaw → ZeroClaw)
+- `src/multimodal.rs` — multimodal (image/video) handling
+
+**Trait-driven subsystems (primary extension points):**
+
+| Module | Trait | Implementations | Purpose |
+|--------|-------|----------------|---------|
+| `src/providers/` | `Provider` | 12 | LLM model backends; factory in `mod.rs` |
+| `src/channels/` | `Channel` | 20+ | Communication platforms; factory in `mod.rs` |
+| `src/tools/` | `Tool` | 40+ | Agent capabilities; shell, file, browser, HTTP, git, memory, PDF, image, scheduling, hardware |
+| `src/memory/` | `Memory` | SQLite, Markdown, PostgreSQL | Persistence with embeddings + vector search |
+| `src/security/` | `Sandbox` + policy | Landlock, Firejail, Bubblewrap | Pairing, OTP, secrets, audit logging, leak detection, prompt guard |
+| `src/observability/` | `Observer` | Prometheus, OpenTelemetry, logging | Telemetry, metrics, multi-observer aggregation |
+| `src/runtime/` | `RuntimeAdapter` | native, Docker, WASM | Execution environment abstraction |
+| `src/peripherals/` | `Peripheral` | STM32 Nucleo, RPi GPIO, Arduino | Hardware board integration; each board exposes `tools()` |
+| `src/hooks/` | `Hook` | — | Extensible event hook system |
+
+**Orchestration and serving:**
+
+- `src/agent/` — core orchestration loop, dispatcher, classifier, memory loader, prompt generation
+- `src/gateway/` — Axum HTTP server, SSE streaming, WebSocket, API endpoints, embedded static file serving
+- `src/config/` — `schema.rs` (265KB JSON schema, user-facing API), config loading/merging
+
+**Supporting modules:**
+
+| Module | Purpose |
+|--------|---------|
+| `src/approval/` | Human-in-the-loop approval workflows |
+| `src/auth/` | Authentication and token management |
+| `src/cost/` | Token usage and cost tracking |
+| `src/cron/` | Scheduled task management (cron, at, every, once) |
+| `src/daemon/` | Systemd service install/start/stop/restart |
+| `src/doctor/` | Diagnostics and health checks |
+| `src/hardware/` | USB enumeration (nusb), device discovery, probe-rs integration |
+| `src/health/` | Health check aggregation |
+| `src/heartbeat/` | Keep-alive signaling and monitoring |
+| `src/integrations/` | Third-party integration management |
+| `src/onboard/` | Setup and onboarding flows |
+| `src/rag/` | Retrieval-augmented generation (datasheet ingestion, PDF extraction) |
+| `src/service/` | Service lifecycle management |
+| `src/skillforge/` | Dynamic skill/tool loading and management |
+| `src/skills/` | Skill registry and validation |
+| `src/sop/` | Standard operating procedures execution |
+| `src/tunnel/` | Network tunneling capabilities |
+
+### 4.2 Cargo Feature Flags
+
+Enable optional subsystems at compile time. Do not add new flags without a concrete accepted use case (YAGNI).
+
+| Feature | Enables |
+|---------|---------|
+| `hardware` | USB + serial device support (nusb, tokio-serial) |
+| `channel-matrix` | Matrix E2EE support (matrix-sdk) |
+| `channel-lark` | Lark/DingTalk (requires protobuf) |
+| `memory-postgres` | PostgreSQL memory backend |
+| `observability-otel` | OpenTelemetry integration |
+| `peripheral-rpi` | Raspberry Pi GPIO (rppal) |
+| `browser-native` / `fantoccini` | Browser automation backends |
+| `sandbox-landlock` / `sandbox-bubblewrap` | OS-level sandbox backends |
+| `probe` | STM32 Nucleo memory read via probe-rs |
+| `rag-pdf` | PDF datasheet extraction |
+| `whatsapp-web` | Native WhatsApp Web client |
+
+### 4.3 CI/CD Workflows (`.github/workflows/`)
+
+20 workflow files. Key groups:
+
+- **Core CI:** `ci-run.yml` (fmt + clippy + tests), `ci-build-fast.yml`, `test-rust-build.yml`, `test-benchmarks.yml`, `test-e2e.yml`, `test-fuzz.yml`, `feature-matrix.yml`
+- **PR automation:** `pr-labeler.yml`, `pr-label-policy-check.yml`, `pr-auto-response.yml`, `pr-intake-checks.yml`, `pr-check-stale.yml`, `pr-check-status.yml`
+- **Security:** `sec-audit.yml` (cargo audit), `sec-codeql.yml`, `sec-vorpal-reviewdog.yml`
+- **Publishing:** `pub-release.yml`, `pub-homebrew-core.yml`, `pub-docker-img.yml`
+- **Gating:** `main-promotion-gate.yml`, `workflow-sanity.yml`
+
+## 4.4 Documentation System Contract (Required)
 
 Treat documentation as a first-class product surface, not a post-merge artifact.
 
